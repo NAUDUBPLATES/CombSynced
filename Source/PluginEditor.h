@@ -1,5 +1,6 @@
 #pragma once
 #include "PluginProcessor.h"
+#include "LfoEditor.h"
 #include <functional>
 
 class CombLookAndFeel : public juce::LookAndFeel_V4
@@ -14,19 +15,28 @@ public:
     void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool highlighted, bool down) override;
 };
 
-// Knob con modo ultrapreciso (SHIFT) y clic derecho que delega en el menu del host
+// Knob con: modo ultrapreciso (SHIFT), Snap to Zero sensible a la velocidad del mouse
+// (solo knobs bipolares) y clic derecho que delega en el menu nativo del host.
 class FineSlider : public juce::Slider
 {
 public:
-    const float* fineScale = nullptr;                              // 0.05 .. 1.0 (1.0 = velocidad normal)
-    std::function<void (const juce::MouseEvent&)> onContextClick;  // menu de automatizacion del DAW
+    const float* fineScale = nullptr;                               // velocidad con SHIFT respecto a la normal
+    bool snapToCenter = false;                                      // knob bipolar con punto central 0
+    std::function<void (const juce::MouseEvent&)> onContextClick;   // menu de automatizacion del DAW
 
     void mouseDown (const juce::MouseEvent& e) override;
     void mouseDrag (const juce::MouseEvent& e) override;
+    void mouseUp (const juce::MouseEvent& e) override;
 
 private:
+    float zoneForSpeed (float pixelsPerSecond) const;
+
     double dragProportion = 0.0;
     juce::Point<float> lastPos;
+    juce::Time lastTime;
+    float speedEma = 0.f;      // velocidad del mouse (px/s), suavizada
+    float lastZone = 0.f;      // zona de captura vigente en el ultimo movimiento (fraccion del recorrido)
+    bool ignoreGesture = false;
 };
 
 // LED de estado: apagado / rojo parpadeante / gris / verde
@@ -39,42 +49,15 @@ private:
     int state = 0;
 };
 
-// Burbuja de valor que sigue al cursor
+// Burbuja de valor: aparece centrada debajo del knob
 class TipBubble : public juce::Component
 {
 public:
-    TipBubble() { setInterceptsMouseClicks (false, false); setSize (120, 24); }
+    TipBubble() { setInterceptsMouseClicks (false, false); setSize (130, 24); }
     void setText (const juce::String& t) { if (t != text) { text = t; repaint(); } }
     void paint (juce::Graphics&) override;
 private:
     juce::String text;
-};
-
-// Engranaje (boton con estado: abierto / cerrado)
-class GearButton : public juce::Button
-{
-public:
-    GearButton() : juce::Button ("settings") { setClickingTogglesState (true); }
-    void paintButton (juce::Graphics&, bool highlighted, bool down) override;
-};
-
-// Panel de configuracion avanzada
-class AdvancedPanel : public juce::Component
-{
-public:
-    AdvancedPanel (juce::AudioProcessorValueTreeState& apvts, float initialFinePercent,
-                   std::function<void (float)> onFinePercentChanged);
-
-    void paint (juce::Graphics&) override;
-    void resized() override;
-
-private:
-    void updateQualityInfo();
-
-    juce::Slider sensSlider, qualitySlider;
-    juce::Label sensLabel, qualityLabel, infoLabel;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> qualityAtt;
-    std::function<void (float)> onFine;
 };
 
 class CombEditor : public juce::AudioProcessorEditor, private juce::Timer
@@ -97,38 +80,42 @@ private:
         juce::Label label;
         std::unique_ptr<SliderAtt> att;
         std::function<juce::String()> tip;
+        int signSize = 0;       // > 0: dibuja los simbolos - y + arriba del knob (knob bipolar)
     };
 
     void setupKnob (Knob& k, const juce::String& paramId, const juce::String& text,
-                    juce::Colour accent, bool bipolar = false);
+                    juce::Colour accent, int signSize = 0);
     void setupToggle (juce::ToggleButton& b, std::unique_ptr<ButtonAtt>& att,
                       const juce::String& paramId, juce::Colour accent);
+    void drawSigns (juce::Graphics& g, const Knob& k, juce::Colour accent) const;
     void showHostMenu (const juce::String& paramId, const juce::MouseEvent& e);
     void timerCallback() override;
 
     CombProcessor& proc;
+    LfoEditor lfoEditor;
     CombLookAndFeel laf;
 
-    float fineScale = 0.25f;     // sensibilidad de SHIFT respecto a la normal (solo interfaz, se guarda en el estado)
+    float fineScale = 0.25f;     // SHIFT: 25% de la velocidad normal
 
-    Knob noteK, fineK, glideK, feedbackK, mixK;      // seccion COMB
-    Knob rateK, depthK, stereoK;                      // seccion LFO
-    std::array<Knob*, 8> knobs { &noteK, &fineK, &glideK, &feedbackK, &mixK, &rateK, &depthK, &stereoK };
+    Knob noteK, feedbackK, fineK, glideK;                    // COMB
+    Knob rateK, depthK, stereoK, cyclesK;                    // LFO
+    Knob mNoteK, mFbK, mFineK;                               // LFO ROUTING (cantidad por destino)
+    std::array<Knob*, 11> knobs { &noteK, &feedbackK, &fineK, &glideK, &rateK, &depthK, &stereoK, &cyclesK,
+                                  &mNoteK, &mFbK, &mFineK };
 
-    juce::ToggleButton midiBtn { "MIDI TRACK" };
-    juce::ToggleButton syncBtn { "SYNC" };
-    juce::ToggleButton retrigBtn { "RETRIG" };
-    juce::ToggleButton gateBtn { "GATE" };
+    juce::ToggleButton midiBtn { "MIDI TRACK" }, glideSyncBtn { "SYNC" };
+    juce::ToggleButton syncBtn { "SYNC" }, retrigBtn { "RETRIG" }, gateBtn { "GATE" };
+    juce::ToggleButton semiBtn { "SEMITONES" }, hzBtn { "HZ" };
+    juce::ToggleButton modNoteBtn { "NOTE" }, modFbBtn { "FEEDBACK" }, modFineBtn { "FINE" };
     juce::ComboBox shapeBox;
     StatusLed retrigLed, gateLed;
     TipBubble tip;
-    GearButton gearBtn;
-    std::unique_ptr<AdvancedPanel> advanced;
 
-    std::unique_ptr<ButtonAtt> midiAtt, syncAtt, retrigAtt, gateAtt;
+    std::unique_ptr<ButtonAtt> midiAtt, glideSyncAtt, syncAtt, retrigAtt, gateAtt, modNoteAtt, modFbAtt, modFineAtt;
     std::unique_ptr<ComboAtt> shapeAtt;
+    std::unique_ptr<juce::ParameterAttachment> unitAtt;
 
-    juce::Rectangle<int> combPanel, lfoPanel;
+    juce::Rectangle<int> combPanel, lfoPanel, routePanel;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CombEditor)
 };

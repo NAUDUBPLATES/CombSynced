@@ -6,7 +6,8 @@ namespace
 {
     constexpr float kMinNote = 12.f;          // C0  (~16.35 Hz -> ~61 ms)
     constexpr float kMaxNote = 120.f;
-    constexpr float kMaxLoopGain = 0.985f;    // +-100% del knob = +-0.985 de ganancia real del lazo
+    constexpr float kMaxLoopGain = 0.998f;    // +-100% del knob = +-0.998 de ganancia real del lazo (maxima estable)
+    constexpr int   kTable = LfoCurve::tableSize;
 
     juce::String noteName (float v)
     {
@@ -16,32 +17,14 @@ namespace
         return juce::String (names[((n % 12) + 12) % 12]) + juce::String (oct);
     }
 
-    inline float hermite (float xm1, float x0, float x1, float x2, float t)
-    {
-        const float c1 = 0.5f * (x1 - xm1);
-        const float c2 = xm1 - 2.5f * x0 + 2.f * x1 - 0.5f * x2;
-        const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
-        return ((c3 * t + c2) * t + c1) * t + x0;
-    }
-
     inline float noteToHz (float n) { return 440.f * std::exp2 ((n - 69.f) / 12.f); }
 
-    // Lineal hasta 0.95 y luego curva suave que nunca pasa de 1.0: sin clipping duro
-    inline float softLimit (float x)
+    inline float shapeAt (const std::array<float, (size_t) kTable + 1>& t, float p)
     {
-        constexpr float T = 0.95f;
-        const float a = std::abs (x);
-        if (a <= T) return x;
-        return std::copysign (T + (1.f - T) * std::tanh ((a - T) / (1.f - T)), x);
-    }
-
-    // Ambas formas arrancan en 0 y suben, asi RETRIG empieza el ciclo desde el centro
-    inline float lfoWave (float p, bool triangle)
-    {
-        if (! triangle) return std::sin (juce::MathConstants<float>::twoPi * p);
-        if (p < 0.25f) return 4.f * p;
-        if (p < 0.75f) return 2.f - 4.f * p;
-        return 4.f * p - 4.f;
+        const float pos = p * (float) kTable;
+        const int i = juce::jmin (kTable - 1, (int) pos);
+        const float f = pos - (float) i;
+        return t[(size_t) i] + f * (t[(size_t) i + 1] - t[(size_t) i]);
     }
 }
 
@@ -52,58 +35,63 @@ juce::AudioProcessorValueTreeState::ParameterLayout CombProcessor::createLayout(
     using A = AudioParameterFloatAttributes;
     AudioProcessorValueTreeState::ParameterLayout l;
 
+    auto signedPct = [] (float v, int)
+    {
+        const int p = roundToInt (v);
+        return String (p > 0 ? "+" : "") + String (p) + "%";
+    };
+
+    // ---- COMB ----
     l.add (std::make_unique<P> (ParameterID { "note", 1 }, "Note",
         NormalisableRange<float> (kMinNote, 108.f, 1.f), 57.f,
         A().withStringFromValueFunction ([] (float v, int) { return noteName (v); })));
+
+    l.add (std::make_unique<P> (ParameterID { "feedback", 1 }, "Feedback",
+        NormalisableRange<float> (-100.f, 100.f, 0.1f), 70.f,
+        A().withStringFromValueFunction (signedPct)));
 
     l.add (std::make_unique<P> (ParameterID { "fine", 1 }, "Fine",
         NormalisableRange<float> (-100.f, 100.f, 0.1f), 0.f,
         A().withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " ct"; })));
 
+    // Glide: un solo knob, la escala (ms libres o subdivision del BPM) la define glidesync
     l.add (std::make_unique<P> (ParameterID { "glide", 1 }, "Glide",
-        NormalisableRange<float> (0.f, 2000.f, 1.f, 0.4f), 60.f,
-        A().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + " ms"; })));
+        NormalisableRange<float> (0.f, CombDsp::rateMax, 0.f), 20.f));
+    l.add (std::make_unique<AudioParameterBool> (ParameterID { "glidesync", 1 }, "Glide Sync", false));
+    l.add (std::make_unique<AudioParameterBool> (ParameterID { "midi", 1 }, "MIDI Track", false));
 
-    // Feedback bipolar: -100% .. 0% .. +100%
-    l.add (std::make_unique<P> (ParameterID { "feedback", 1 }, "Feedback",
-        NormalisableRange<float> (-100.f, 100.f, 0.1f), 70.f,
-        A().withStringFromValueFunction ([] (float v, int)
-        {
-            const int p = roundToInt (v);
-            return String (p > 0 ? "+" : "") + String (p) + "%";
-        })));
-
-    l.add (std::make_unique<P> (ParameterID { "mix", 1 }, "Mix",
-        NormalisableRange<float> (0.f, 1.f, 0.001f), 0.5f,
-        A().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v * 100.f)) + "%"; })));
-
-    l.add (std::make_unique<P> (ParameterID { "depth", 1 }, "LFO Depth",
-        NormalisableRange<float> (0.f, 12.f, 1.f), 0.f,
-        A().withStringFromValueFunction ([] (float v, int) { return "+/-" + String (roundToInt (v)) + " st"; })));
-
-    // Un solo knob para ambos modos: la escala la define SYNC
+    // ---- LFO ----
     l.add (std::make_unique<P> (ParameterID { "rate", 1 }, "LFO Rate",
         NormalisableRange<float> (0.f, CombDsp::rateMax, 0.f), 40.f));
-
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "sync", 1 }, "LFO Sync", true));
 
+    l.add (std::make_unique<P> (ParameterID { "depth", 1 }, "LFO Depth",
+        NormalisableRange<float> (-100.f, 100.f, 0.1f), 0.f,
+        A().withStringFromValueFunction (signedPct)));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "unit", 1 }, "LFO Depth Unit",
+        StringArray { "Semitones", "Hz" }, 0));
+
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "shape", 1 }, "LFO Shape",
-        StringArray { "Sine", "Triangle" }, 0));
+        StringArray { "Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Custom" }, 0));
+    l.add (std::make_unique<AudioParameterInt> (ParameterID { "cycles", 1 }, "LFO Cycles", 1, 8, 1));
 
     l.add (std::make_unique<P> (ParameterID { "stereo", 1 }, "LFO Stereo Phase",
         NormalisableRange<float> (0.f, 0.5f, 0.001f), 0.f,
         A().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v * 360.f)) + " deg"; })));
 
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "retrig", 1 }, "LFO Retrig", false));
-    l.add (std::make_unique<AudioParameterBool> (ParameterID { "gate", 1 }, "LFO Gate", false));
-    l.add (std::make_unique<AudioParameterBool> (ParameterID { "midi", 1 }, "MIDI Track", false));
+    l.add (std::make_unique<AudioParameterBool> (ParameterID { "gate", 1 }, "LFO Gate (One-Shot)", false));
 
-    // Calidad de interpolacion: cambia el algoritmo real del motor (ver CombDsp en el header).
-    // No automatizable: es un ajuste de motor, no un control de interpretacion.
-    l.add (std::make_unique<P> (ParameterID { "quality", 1 }, "Interp Quality",
-        NormalisableRange<float> (75.f, 200.f, 1.f), 100.f,
-        A().withAutomatable (false)
-           .withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + "%"; })));
+    // ---- Modulation routing: una sola fuente LFO, tres destinos independientes ----
+    l.add (std::make_unique<AudioParameterBool> (ParameterID { "modnoteon", 1 }, "Mod Note On", true));
+    l.add (std::make_unique<P> (ParameterID { "modnoteamt", 1 }, "Mod Note Amount",
+        NormalisableRange<float> (-100.f, 100.f, 0.1f), 100.f, A().withStringFromValueFunction (signedPct)));
+    l.add (std::make_unique<AudioParameterBool> (ParameterID { "modfbon", 1 }, "Mod Feedback On", false));
+    l.add (std::make_unique<P> (ParameterID { "modfbamt", 1 }, "Mod Feedback Amount",
+        NormalisableRange<float> (-100.f, 100.f, 0.1f), 100.f, A().withStringFromValueFunction (signedPct)));
+    l.add (std::make_unique<AudioParameterBool> (ParameterID { "modfineon", 1 }, "Mod Fine On", false));
+    l.add (std::make_unique<P> (ParameterID { "modfineamt", 1 }, "Mod Fine Amount",
+        NormalisableRange<float> (-100.f, 100.f, 0.1f), 100.f, A().withStringFromValueFunction (signedPct)));
 
     return l;
 }
@@ -114,22 +102,46 @@ CombProcessor::CombProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "STATE", createLayout())
 {
-    pNote    = apvts.getRawParameterValue ("note");
-    pFine    = apvts.getRawParameterValue ("fine");
-    pGlide   = apvts.getRawParameterValue ("glide");
-    pFb      = apvts.getRawParameterValue ("feedback");
-    pMix     = apvts.getRawParameterValue ("mix");
-    pDepth   = apvts.getRawParameterValue ("depth");
-    pRate    = apvts.getRawParameterValue ("rate");
-    pSync    = apvts.getRawParameterValue ("sync");
-    pShape   = apvts.getRawParameterValue ("shape");
-    pStereo  = apvts.getRawParameterValue ("stereo");
-    pRetrig  = apvts.getRawParameterValue ("retrig");
-    pGate    = apvts.getRawParameterValue ("gate");
-    pMidi    = apvts.getRawParameterValue ("midi");
-    pQuality = apvts.getRawParameterValue ("quality");
+    pNote = apvts.getRawParameterValue ("note");         pFine = apvts.getRawParameterValue ("fine");
+    pGlide = apvts.getRawParameterValue ("glide");       pGlideSync = apvts.getRawParameterValue ("glidesync");
+    pFb = apvts.getRawParameterValue ("feedback");       pMidi = apvts.getRawParameterValue ("midi");
+    pRate = apvts.getRawParameterValue ("rate");         pSync = apvts.getRawParameterValue ("sync");
+    pDepth = apvts.getRawParameterValue ("depth");       pUnit = apvts.getRawParameterValue ("unit");
+    pShape = apvts.getRawParameterValue ("shape");       pCycles = apvts.getRawParameterValue ("cycles");
+    pStereo = apvts.getRawParameterValue ("stereo");     pRetrig = apvts.getRawParameterValue ("retrig");
+    pGate = apvts.getRawParameterValue ("gate");
+    pModNoteOn = apvts.getRawParameterValue ("modnoteon");   pModNoteAmt = apvts.getRawParameterValue ("modnoteamt");
+    pModFbOn = apvts.getRawParameterValue ("modfbon");       pModFbAmt = apvts.getRawParameterValue ("modfbamt");
+    pModFineOn = apvts.getRawParameterValue ("modfineon");   pModFineAmt = apvts.getRawParameterValue ("modfineamt");
+
+    // tablas de las formas tradicionales
+    for (int s = 0; s < 5; ++s)
+        for (int k = 0; k <= kTable; ++k)
+            shapeTables[(size_t) s][(size_t) k] = LfoCurve::presetValue (s, (float) k / (float) kTable);
+
+    LfoCurve def;                                   // curva personalizada inicial (sinusoide editable)
+    def.fillTable (pendingCustom.data());
+    shapeTables[5] = pendingCustom;
+    apvts.state.setProperty ("customCurve", def.toString(), nullptr);
 
     setLatencySamples (0);   // el interpolador solo lee muestras pasadas: no agrega latencia
+}
+
+void CombProcessor::setCustomCurve (const LfoCurve& curve)
+{
+    Table tmp;
+    curve.fillTable (tmp.data());
+    {
+        const juce::SpinLock::ScopedLockType lock (tableLock);
+        pendingCustom = tmp;
+    }
+    customDirty.store (true);
+    apvts.state.setProperty ("customCurve", curve.toString(), nullptr);
+}
+
+juce::String CombProcessor::getCustomCurveString() const
+{
+    return apvts.state.getProperty ("customCurve", LfoCurve().toString()).toString();
 }
 
 bool CombProcessor::isBusesLayoutSupported (const BusesLayout& l) const
@@ -139,11 +151,21 @@ bool CombProcessor::isBusesLayoutSupported (const BusesLayout& l) const
            && out == l.getMainInputChannelSet();
 }
 
-// Kernels sinc ventaneados (Blackman). Para cada cantidad de puntos N (4..32) y cada fase fraccionaria
-// (256 pasos + 1), N coeficientes normalizados a suma 1. Se calcula una sola vez, fuera del audio thread.
+// Kernels sinc ventaneados (Blackman): para cada cantidad de puntos N (4..32) y cada fase fraccionaria
+// (256 pasos + 1), N coeficientes. Luego cada tabla se normaliza para que su ganancia de magnitud
+// maxima (en todas las frecuencias y fases) no supere 1.0: asi el lazo de feedback nunca puede
+// amplificar por culpa del interpolador. Se calcula una sola vez, fuera del audio thread.
 void CombProcessor::buildSincTables()
 {
     const double pi = juce::MathConstants<double>::pi;
+
+    static double cosT[49][CombDsp::maxTaps], sinT[49][CombDsp::maxTaps];
+    for (int fi = 0; fi <= 48; ++fi)
+        for (int k = 0; k < CombDsp::maxTaps; ++k)
+        {
+            cosT[fi][k] = std::cos (pi * fi / 48.0 * k);
+            sinT[fi][k] = std::sin (pi * fi / 48.0 * k);
+        }
 
     for (int idx = 0; idx < CombDsp::numSincTables; ++idx)
     {
@@ -160,40 +182,42 @@ void CombProcessor::buildSincTables()
 
             for (int k = 0; k < N; ++k)
             {
-                const double x = (double) (k - (h - 1)) - p;      // distancia de la muestra k al punto leido
+                const double x = (double) (k - (h - 1)) - p;
                 const double s = std::abs (x) < 1.0e-9 ? 1.0 : std::sin (pi * x) / (pi * x);
                 const double w = std::abs (x) >= (double) h ? 0.0
                                  : 0.42 + 0.5 * std::cos (pi * x / h) + 0.08 * std::cos (2.0 * pi * x / h);
                 c[(size_t) k] = s * w;
                 sum += c[(size_t) k];
             }
-
             for (int k = 0; k < N; ++k)
                 t[(size_t) (ph * N + k)] = (float) (c[(size_t) k] / sum);
         }
+
+        double maxGain = 0.0;
+        for (int ph = 0; ph <= sincPhases; ph += 4)
+            for (int fi = 0; fi <= 48; ++fi)
+            {
+                double re = 0.0, im = 0.0;
+                for (int k = 0; k < N; ++k)
+                {
+                    const double cf = (double) t[(size_t) (ph * N + k)];
+                    re += cf * cosT[fi][k];
+                    im -= cf * sinT[fi][k];
+                }
+                maxGain = juce::jmax (maxGain, std::hypot (re, im));
+            }
+
+        if (maxGain > 1.0)
+            for (auto& v : t) v = (float) ((double) v / maxGain);
     }
 }
 
-// Lectura fraccionaria del delay. 'quality' (75..200) elige el algoritmo, ver CombDsp en el header.
-float CombProcessor::readDelay (const std::vector<float>& d, int ri, float fr, float D, float q) const
+// Lectura fraccionaria con sinc ventaneado (calidad maxima, equivalente al 200%).
+// El kernel solo puede usar muestras ya escritas: con delays muy cortos (notas agudas) se reduce
+// la cantidad de puntos a lo que cabe antes del cabezal de escritura (no agrega latencia).
+float CombProcessor::readDelay (const std::vector<float>& d, int ri, float fr, float D) const
 {
-    const int m = bufMask;
-
-    if (q <= 100.f)
-    {
-        const float x0 = d[(size_t) (ri & m)];
-        const float x1 = d[(size_t) ((ri + 1) & m)];
-        const float lin = x0 + fr * (x1 - x0);
-        if (q <= 75.f) return lin;
-
-        const float herm = hermite (d[(size_t) ((ri - 1) & m)], x0, x1, d[(size_t) ((ri + 2) & m)], fr);
-        return lin + ((q - 75.f) * 0.04f) * (herm - lin);      // 75% -> lineal puro, 100% -> Hermite puro
-    }
-
-    // sinc: el kernel solo puede usar muestras ya escritas, asi que con delays muy cortos
-    // (notas agudas) se limita la cantidad de puntos a lo que cabe antes del cabezal de escritura
-    int N = CombDsp::sincTaps (juce::roundToInt (q));
-    N = juce::jmin (N, 2 * ((int) std::floor (D) - 1));
+    int N = juce::jmin (CombDsp::maxTaps, 2 * ((int) std::floor (D) - 1));
     N = juce::jlimit (CombDsp::minTaps, CombDsp::maxTaps, N);
 
     const auto& tab = sincTables[(size_t) ((N - CombDsp::minTaps) / 2)];
@@ -207,7 +231,7 @@ float CombProcessor::readDelay (const std::vector<float>& d, int ri, float fr, f
 
     float acc = 0.f;
     for (int k = 0; k < N; ++k)
-        acc += d[(size_t) ((first + k) & m)] * (r0[k] + f2 * (r1[k] - r0[k]));
+        acc += d[(size_t) ((first + k) & bufMask)] * (r0[k] + f2 * (r1[k] - r0[k]));
     return acc;
 }
 
@@ -223,36 +247,34 @@ void CombProcessor::prepareToPlay (double sampleRate, int)
     buildSincTables();
 
     noteCur = pNote->load();
-    lfoPhase = 0.f;
     gotMidiNote = false;
     held.fill (false);
     heldCount = 0;
     midiSeen = false;
-    wasPlaying = false;
-    lastPpqEnd = 0.0;
+    songPos = 0.0;
+    anchorPos = 0.0;
+    accPhase = 0.f;
+    osActive = false;
+    osPhase = 0.f;
 
     const double ramp = 0.02;
-    fineSm.reset (sr, ramp);   fineSm.setCurrentAndTargetValue (pFine->load());
-    depthSm.reset (sr, ramp);  depthSm.setCurrentAndTargetValue (pDepth->load());
-    mixSm.reset (sr, ramp);    mixSm.setCurrentAndTargetValue (pMix->load());
-    stereoSm.reset (sr, ramp); stereoSm.setCurrentAndTargetValue (pStereo->load());
+    fineSm.reset (sr, ramp);     fineSm.setCurrentAndTargetValue (pFine->load());
+    depthSm.reset (sr, ramp);    depthSm.setCurrentAndTargetValue (pDepth->load() * 0.01f);
+    stereoSm.reset (sr, ramp);   stereoSm.setCurrentAndTargetValue (pStereo->load());
+    amtNoteSm.reset (sr, ramp);  amtNoteSm.setCurrentAndTargetValue (pModNoteOn->load() > 0.5f ? pModNoteAmt->load() * 0.01f : 0.f);
+    amtFbSm.reset (sr, ramp);    amtFbSm.setCurrentAndTargetValue (pModFbOn->load() > 0.5f ? pModFbAmt->load() * 0.01f : 0.f);
+    amtFineSm.reset (sr, ramp);  amtFineSm.setCurrentAndTargetValue (pModFineOn->load() > 0.5f ? pModFineAmt->load() * 0.01f : 0.f);
 
-    // el feedback se suaviza mas (30 ms) para que cruzar por 0% o invertir polaridad no haga clicks
+    // el feedback se suaviza mas (30 ms): cruzar por 0% o invertir polaridad no genera clicks
     fbSm.reset (sr, 0.03);
-    fbSm.setCurrentAndTargetValue (pFb->load() * 0.01f * kMaxLoopGain);
+    fbSm.setCurrentAndTargetValue (pFb->load() * 0.01f);
 
-    // la modulacion entra y sale con una rampa de 5 ms al abrir o cerrar GATE
-    gateSm.reset (sr, 0.005);
-    gateSm.setCurrentAndTargetValue (pGate->load() > 0.5f ? 0.f : 1.f);
-
-    const float rate = pRate->load();
-    const float hz0 = pSync->load() > 0.5f ? (float) (120.0 / 60.0 / CombDsp::syncBeats (CombDsp::syncIndex (rate)))
-                                           : CombDsp::freeRateHz (rate);
     lfoHzSm.reset (sr, ramp);
-    lfoHzSm.setCurrentAndTargetValue (hz0);
+    lfoHzSm.setCurrentAndTargetValue (CombDsp::freeRateHz (pRate->load()));
 
     ledState.store (ledOff);
     gateLedState.store (ledOff);
+    lfoUiPhase.store (-1.f);
 }
 
 void CombProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -262,6 +284,17 @@ void CombProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     const int numCh = juce::jmin (buffer.getNumChannels(), maxChannels);
     const int n = buffer.getNumSamples();
     for (int c = numCh; c < buffer.getNumChannels(); ++c) buffer.clear (c, 0, n);
+
+    // forma personalizada nueva desde la interfaz (sin bloquear el audio: si el lock esta ocupado, queda para el proximo bloque)
+    if (customDirty.load())
+    {
+        const juce::SpinLock::ScopedTryLockType lock (tableLock);
+        if (lock.isLocked())
+        {
+            shapeTables[5] = pendingCustom;
+            customDirty.store (false);
+        }
+    }
 
     // ---------- MIDI: eventos con su posicion dentro del bloque ----------
     struct Ev { int pos; int note; int kind; };          // kind: 0 = Note Off, 1 = Note On, 2 = All Notes Off
@@ -289,10 +322,10 @@ void CombProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
 
         const Ev e { juce::jlimit (0, juce::jmax (0, n - 1), metadata.samplePosition), note, kind };
         if (numEv < (int) evs.size()) evs[(size_t) numEv++] = e;
-        else applyHeld (e);                               // desborde (muy raro): se aplica sin posicion exacta
+        else applyHeld (e);
     }
 
-    // ---------- Transporte (BPM / posicion) ----------
+    // ---------- Transporte ----------
     double bpm = 120.0, ppq = 0.0;
     bool playing = false, havePpq = false;
     if (auto* ph = getPlayHead())
@@ -303,46 +336,51 @@ void CombProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
             if (auto p = pos->getPpqPosition()) { ppq = *p; havePpq = true; }
         }
     bpm = juce::jlimit (20.0, 999.0, bpm);
+    const double dppq = bpm / 60.0 / sr;                  // negras por muestra
+
+    // Con el transporte en marcha, la posicion musical SIEMPRE se toma del host (PPQ).
+    // Detenido, el reloj interno sigue avanzando con el BPM actual y se re-ancla al volver a reproducir.
+    if (playing && havePpq) songPos = ppq;
 
     // ---------- Parametros del bloque ----------
     const bool  syncOn    = pSync->load() > 0.5f;
     const bool  retrig    = pRetrig->load() > 0.5f;
     const bool  gateOn    = pGate->load() > 0.5f;
     const bool  midiTrack = pMidi->load() > 0.5f;
-    const bool  triangle  = pShape->load() > 0.5f;
+    const bool  hzMode    = pUnit->load() > 0.5f;
+    const int   shapeIdx  = juce::jlimit (0, 5, (int) pShape->load());
+    const int   cycles    = juce::jlimit (1, 8, (int) pCycles->load());
     const float noteParam = pNote->load();
     const float rateV     = pRate->load();
-    const float quality   = pQuality->load();
     const double beats    = CombDsp::syncBeats (CombDsp::syncIndex (rateV));
+    const float syncHz    = (float) (bpm / 60.0 / beats);
+    const auto& tab       = shapeTables[(size_t) shapeIdx];
 
-    lfoHzSm.setTargetValue (syncOn ? (float) (bpm / 60.0 / beats) : CombDsp::freeRateHz (rateV));
+    if (! gateOn) osActive = false;
 
-    // SYNC: si el host reproduce y no hay RETRIG ni GATE, el LFO se alinea a la grilla del proyecto
-    if (syncOn && ! retrig && ! gateOn && playing && havePpq)
-    {
-        if (! wasPlaying || std::abs (ppq - lastPpqEnd) > 0.02)
-        {
-            double ph = std::fmod (ppq / beats, 1.0);
-            if (ph < 0.0) ph += 1.0;
-            lfoPhase = (float) ph;
-        }
-    }
-    wasPlaying = playing;
-    lastPpqEnd = ppq + (double) n * bpm / 60.0 / sr;
+    lfoHzSm.setTargetValue (CombDsp::freeRateHz (rateV));
 
-    const float glideSec = pGlide->load() * 0.001f;
+    // Glide: libre (ms) o sincronizado al BPM del proyecto (duracion de la subdivision elegida)
+    const float glideV = pGlide->load();
+    const float glideSec = pGlideSync->load() > 0.5f
+                               ? (float) (CombDsp::glideBeats (CombDsp::glideIndex (glideV)) * 60.0 / bpm)
+                               : CombDsp::glideMs (glideV) * 0.001f;
     const float glideCoef = glideSec <= 0.0005f ? 1.f
                                                 : 1.f - std::exp (-1.f / (glideSec * (float) sr * 0.33f));
 
     fineSm.setTargetValue (pFine->load());
-    depthSm.setTargetValue (pDepth->load());
-    fbSm.setTargetValue (pFb->load() * 0.01f * kMaxLoopGain);
-    mixSm.setTargetValue (pMix->load());
+    depthSm.setTargetValue (pDepth->load() * 0.01f);
+    fbSm.setTargetValue (pFb->load() * 0.01f);
     stereoSm.setTargetValue (pStereo->load());
+    amtNoteSm.setTargetValue (pModNoteOn->load() > 0.5f ? pModNoteAmt->load() * 0.01f : 0.f);
+    amtFbSm.setTargetValue (pModFbOn->load() > 0.5f ? pModFbAmt->load() * 0.01f : 0.f);
+    amtFineSm.setTargetValue (pModFineOn->load() > 0.5f ? pModFineAmt->load() * 0.01f : 0.f);
 
     const float fsr = (float) sr;
     const float maxD = (float) (bufSize - 8);
+    const float fMin = noteToHz (kMinNote), fMax = noteToHz (kMaxNote);
     int evIdx = 0;
+    float uiPhaseLocal = -1.f;
 
     for (int i = 0; i < n; ++i)
     {
@@ -350,7 +388,6 @@ void CombProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         while (evIdx < numEv && evs[(size_t) evIdx].pos <= i)
         {
             const auto& e = evs[(size_t) evIdx++];
-            const int heldBefore = heldCount;
             applyHeld (e);
 
             if (e.kind == 1)
@@ -358,45 +395,77 @@ void CombProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
                 lastMidiNote = e.note;
                 gotMidiNote = true;
 
-                if (retrig)
-                    lfoPhase = 0.f;                                    // RETRIG: cada Note On reinicia la fase
-                else if (gateOn && heldBefore == 0 && syncOn && playing && havePpq)
-                {
-                    // GATE sin RETRIG y con SYNC: al abrirse, el LFO arranca alineado a la grilla del proyecto
-                    double ph = std::fmod ((ppq + (double) i * bpm / 60.0 / sr) / beats, 1.0);
-                    if (ph < 0.0) ph += 1.0;
-                    lfoPhase = (float) ph;
-                }
+                if (gateOn) { osActive = true; osPhase = 0.f; }               // GATE: dispara un ciclo unico desde 0
+                if (retrig) { accPhase = 0.f; anchorPos = songPos; }          // RETRIG: reinicia la fase del LFO continuo
             }
         }
 
-        // GATE: con GATE activado el LFO solo corre mientras haya al menos una nota activa
-        const bool gateOpen = ! gateOn || heldCount > 0;
-        gateSm.setTargetValue (gateOpen ? 1.f : 0.f);
-        const float gateGain = gateSm.getNextValue();
-
         const float fine   = fineSm.getNextValue();
         const float depth  = depthSm.getNextValue();
-        const float g      = fbSm.getNextValue();        // -0.985 .. +0.985 (el signo es la polaridad)
-        const float mix    = mixSm.getNextValue();
+        const float fbBase = fbSm.getNextValue();
         const float stereo = stereoSm.getNextValue();
-        const float lfoHz  = lfoHzSm.getNextValue();
+        const float aNote  = amtNoteSm.getNextValue();
+        const float aFb    = amtFbSm.getNextValue();
+        const float aFine  = amtFineSm.getNextValue();
+        const float freeHz = lfoHzSm.getNextValue();
+        const float lfoHz  = syncOn ? syncHz : freeHz;
 
-        const float target = (midiTrack && gotMidiNote ? (float) lastMidiNote : noteParam) + fine * 0.01f;
+        const float target = (midiTrack && gotMidiNote ? (float) lastMidiNote : noteParam);
         noteCur += (target - noteCur) * glideCoef;
         noteCur = juce::jlimit (kMinNote, kMaxNote, noteCur);
 
-        // compensacion de entrada: ganancia de potencia constante para senales de banda ancha
-        const float k = std::sqrt (1.f - g * g);
+        // Fase del LFO continuo. SYNC: derivada de la posicion musical (se recalcula sola al cambiar
+        // RATE, BPM o transporte). Free: acumulador independiente del tempo.
+        float mainPhase;
+        if (syncOn)
+        {
+            double q = (songPos - (retrig ? anchorPos : 0.0)) / beats;
+            q -= std::floor (q);
+            mainPhase = (float) q;
+            accPhase = mainPhase;                  // al pasar a Free Rate continua desde donde estaba
+        }
+        else
+        {
+            mainPhase = accPhase;
+        }
 
         for (int ch = 0; ch < numCh; ++ch)
         {
-            float ph = lfoPhase + (ch == 1 ? stereo : 0.f);
-            ph -= std::floor (ph);
-            const float lfo = lfoWave (ph, triangle) * gateGain;
+            float lfo = 0.f, uiPc = -1.f;
 
-            const float noteEff = juce::jlimit (kMinNote, kMaxNote, noteCur + depth * lfo);
-            const float D = juce::jlimit (3.f, maxD, fsr / noteToHz (noteEff));
+            if (gateOn)
+            {
+                if (osActive)
+                {
+                    float pc = osPhase * (float) cycles;
+                    pc -= std::floor (pc);
+                    // la recta entre el valor inicial y final se resta: el ciclo empieza y termina exactamente en 0
+                    lfo = shapeAt (tab, pc) - (tab[0] + (tab[(size_t) kTable] - tab[0]) * osPhase);
+                    uiPc = pc;
+                }
+            }
+            else
+            {
+                float ph = mainPhase + (ch == 1 ? stereo : 0.f);
+                ph -= std::floor (ph);
+                float pc = ph * (float) cycles;
+                pc -= std::floor (pc);
+                lfo = shapeAt (tab, pc);
+                uiPc = pc;
+            }
+            if (ch == 0) uiPhaseLocal = uiPc;
+
+            // Una unica fuente LFO, tres destinos con cantidad y polaridad propias
+            const float dm = depth * lfo;           // DEPTH bipolar: invierte solo la modulacion
+
+            const float baseSemi = noteCur + fine * 0.01f;
+            float freq;
+            if (hzMode) freq = noteToHz (baseSemi) + dm * (aNote * CombDsp::depthNoteHz + aFine * CombDsp::depthFineHz);
+            else        freq = noteToHz (baseSemi + dm * (aNote * CombDsp::depthNoteSemis + aFine * CombDsp::depthFineSemis));
+            freq = juce::jlimit (fMin, fMax, freq);
+
+            const float D = juce::jlimit (3.f, maxD, fsr / freq);
+            const float g = juce::jlimit (-1.f, 1.f, fbBase + dm * aFb) * kMaxLoopGain;
 
             auto& d = line[(size_t) ch];
             int& w = writePos[(size_t) ch];
@@ -404,42 +473,59 @@ void CombProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
             const float rp = (float) w - D;
             const int   ri = (int) std::floor (rp);
             const float fr = rp - (float) ri;
-            const float del = readDelay (d, ri, fr, D, quality);
+            const float del = readDelay (d, ri, fr, D);
 
             float* data = buffer.getWritePointer (ch);
             const float x = data[i];
 
-            // g > 0 conserva la polaridad; g < 0 la invierte 180 grados dentro del lazo, antes de volver al delay
-            const float y = k * x + g * del;
+            // g > 0 conserva la polaridad; g < 0 la invierte 180 grados dentro del lazo, antes de volver al delay.
+            // Sin saturacion, sin limitador y sin atenuar la entrada: la salida es la senal del comb al 100% wet.
+            float y = x + g * del;
 
-            // bloqueo de DC (~10 Hz) y limitador suave dentro del lazo (nunca supera 1.0)
+            // Guarda anti-runaway: solo actua ante valores no finitos o absurdos (> +80 dBFS); nunca en uso normal
+            if (! std::isfinite (y) || std::abs (y) > 1.0e4f)
+            {
+                std::fill (d.begin(), d.end(), 0.f);
+                dcX[(size_t) ch] = dcY[(size_t) ch] = 0.f;
+                y = x;
+            }
+
+            // El bloqueo de DC (~10 Hz) vive solo dentro del lazo: con feedback 0% la salida es bit a bit la entrada
             const float hp = y - dcX[(size_t) ch] + 0.9985f * dcY[(size_t) ch];
             dcX[(size_t) ch] = y;
             dcY[(size_t) ch] = hp;
-            const float wet = softLimit (hp);
 
-            d[(size_t) (w & bufMask)] = wet;
+            d[(size_t) (w & bufMask)] = hp;
             w = (w + 1) & bufMask;
 
-            data[i] = x * (1.f - mix) + wet * mix;
+            data[i] = y;
         }
 
-        if (gateOpen)                                    // con la compuerta cerrada la fase queda congelada
+        songPos += dppq;
+        if (! syncOn)
         {
-            lfoPhase += lfoHz / fsr;
-            lfoPhase -= std::floor (lfoPhase);
+            accPhase += freeHz / fsr;
+            accPhase -= std::floor (accPhase);
+        }
+
+        if (osActive)
+        {
+            osPhase += lfoHz / fsr;
+            if (osPhase >= 1.f) { osActive = false; osPhase = 1.f; }   // fin del ciclo unico: vuelve a 0 y espera otro Note On
         }
     }
+
+    lfoUiPhase.store (uiPhaseLocal);
 
     // ---------- LEDs ----------
     int st = ledOff;
     if (retrig)
-        st = ! midiSeen ? ledRedBlink : (heldCount > 0 ? ledActive : ledIdle);
+        st = ! midiSeen ? ledRedBlink : (heldCount > 0 ? ledActive : ledIdle);   // verde = nota mantenida
     ledState.store (st);
 
     int gst = ledOff;
     if (gateOn)
-        gst = ! midiSeen ? ledRedBlink : (heldCount > 0 ? ledActive : ledIdle);   // verde = LFO corriendo
+        gst = ! midiSeen ? ledRedBlink : (osActive ? ledActive : ledIdle);       // verde = ciclo one-shot en curso
     gateLedState.store (gst);
 }
 
@@ -458,7 +544,13 @@ void CombProcessor::setStateInformation (const void* data, int size)
 {
     if (auto xml = getXmlFromBinary (data, size))
         if (xml->hasTagName (apvts.state.getType()))
+        {
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
+
+            LfoCurve c;
+            if (c.fromString (apvts.state.getProperty ("customCurve").toString()))
+                setCustomCurve (c);
+        }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new CombProcessor(); }

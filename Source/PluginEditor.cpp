@@ -10,8 +10,7 @@ namespace
     const juce::Colour kText     (0xffe6e9ef);
     const juce::Colour kDim      (0xff8a909c);
 
-    constexpr float kDragPixelsFullRange = 250.f;     // arrastre normal: 250 px recorren todo el rango
-    constexpr float kDefaultFinePercent  = 25.f;      // SHIFT: 25% de la velocidad normal
+    constexpr float kDragPixelsFullRange = 250.f;   // arrastre normal: 250 px recorren todo el rango
 
     juce::Font makeFont (float size, int style = juce::Font::plain)
     {
@@ -31,21 +30,19 @@ CombLookAndFeel::CombLookAndFeel()
     setColour (juce::PopupMenu::highlightedBackgroundColourId, kOrange);
     setColour (juce::PopupMenu::highlightedTextColourId, juce::Colours::black);
     setColour (juce::Label::textColourId, juce::Colour (0xffb8bec9));
-    setColour (juce::Slider::trackColourId, kTeal);
-    setColour (juce::Slider::backgroundColourId, juce::Colour (0xff343943));
-    setColour (juce::Slider::thumbColourId, kText);
-    setColour (juce::Slider::textBoxTextColourId, kText);
-    setColour (juce::Slider::textBoxBackgroundColourId, juce::Colour (0xff2a2e36));
-    setColour (juce::Slider::textBoxOutlineColourId, juce::Colour (0xff4a505c));
+    setColour (juce::AlertWindow::backgroundColourId, juce::Colour (0xff1d2026));
+    setColour (juce::AlertWindow::textColourId, kText);
 }
 
 void CombLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h,
                                         float pos, float start, float end, juce::Slider& s)
 {
-    auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) w, (float) h).reduced (4.f);
+    auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) w, (float) h).reduced (2.f);
     const float radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
     const auto c = bounds.getCentre();
-    const float arcR = radius - 3.f;
+    const float trackW = juce::jlimit (2.5f, 4.5f, radius * 0.06f);
+    const float arcR = radius - trackW;
+    const float bodyR = arcR - trackW * 1.8f - 2.f;
     const float angle = start + pos * (end - start);
     const bool bipolar = (bool) s.getProperties().getWithDefault ("bipolar", false);
     const auto accent = s.findColour (juce::Slider::rotarySliderFillColourId);
@@ -54,38 +51,38 @@ void CombLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, 
     juce::Path track;
     track.addCentredArc (c.x, c.y, arcR, arcR, 0.f, start, end, true);
     g.setColour (juce::Colour (0xff343943));
-    g.strokePath (track, juce::PathStrokeType (4.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.strokePath (track, juce::PathStrokeType (trackW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    // arco de valor: desde el centro (0%) si es bipolar, desde el inicio si no
+    // arco de valor: desde el centro (0) si es bipolar, desde el inicio si no
     const float from = bipolar ? (start + end) * 0.5f : start;
     if (std::abs (angle - from) > 0.001f)
     {
         juce::Path v;
         v.addCentredArc (c.x, c.y, arcR, arcR, 0.f, juce::jmin (from, angle), juce::jmax (from, angle), true);
         g.setColour (accent);
-        g.strokePath (v, juce::PathStrokeType (4.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath (v, juce::PathStrokeType (trackW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    // marca del punto central (0)
+    if (bipolar)
+    {
+        g.setColour (juce::Colour (0xffb8bec9));
+        g.drawLine (c.x, c.y - arcR - trackW, c.x, c.y - arcR + trackW, 1.5f);
     }
 
     // cuerpo
-    const float bodyR = radius - 11.f;
     g.setColour (juce::Colour (0xff2a2e36));
     g.fillEllipse (c.x - bodyR, c.y - bodyR, bodyR * 2.f, bodyR * 2.f);
     g.setColour (juce::Colour (0xff4a505c));
     g.drawEllipse (c.x - bodyR, c.y - bodyR, bodyR * 2.f, bodyR * 2.f, 1.f);
 
     // aguja
+    const float pw = juce::jmax (2.f, bodyR * 0.07f);
     juce::Path p;
-    p.addRoundedRectangle (-1.5f, -bodyR + 3.f, 3.f, bodyR * 0.55f, 1.5f);
+    p.addRoundedRectangle (-pw * 0.5f, -bodyR + 3.f, pw, bodyR * 0.5f, pw * 0.5f);
     p.applyTransform (juce::AffineTransform::rotation (angle).translated (c.x, c.y));
     g.setColour (accent.brighter (0.2f));
     g.fillPath (p);
-
-    // marca de 0% arriba en los knobs bipolares
-    if (bipolar)
-    {
-        g.setColour (kDim);
-        g.fillRect (c.x - 1.f, c.y - radius - 3.f, 2.f, 4.f);
-    }
 }
 
 void CombLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& b, bool, bool)
@@ -98,17 +95,28 @@ void CombLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& b
     g.fillRoundedRectangle (r, 6.f);
     g.setColour (on ? col.brighter (0.2f) : juce::Colour (0xff4a505c));
     g.drawRoundedRectangle (r.reduced (0.5f), 6.f, 1.2f);
-    g.setColour (on ? juce::Colours::black : juce::Colour (0xffb8bec9));
-    g.setFont (makeFont (12.5f, juce::Font::bold));
+    g.setColour (on ? juce::Colours::black : juce::Colour (0xff8a909c));      // la opcion no elegida queda atenuada
+    g.setFont (makeFont (juce::jmin (12.5f, (float) b.getHeight() * 0.5f), juce::Font::bold));
     g.drawText (b.getButtonText(), b.getLocalBounds(), juce::Justification::centred);
 }
 
 //==============================================================================
-// Arrastre propio con velocidad independiente por evento: al apretar o soltar SHIFT en pleno
-// arrastre no hay saltos, porque cada movimiento se suma al valor ya alcanzado.
+// Arrastre propio. Cada movimiento se suma al valor ya alcanzado (sin saltos al apretar o soltar SHIFT).
+//   SHIFT: velocidad reducida (fineScale) y Snap to Zero desactivado.
+//   Snap to Zero: la zona de captura alrededor de 0 crece con la VELOCIDAD real del mouse (px/s):
+//   lento = sin zona (ajuste exacto de +0.6, -0.4...), rapido = iman al 0.
+float FineSlider::zoneForSpeed (float v) const
+{
+    constexpr float slow = 250.f, fast = 700.f;     // px/s: debajo de 'slow' no hay captura, desde 'fast' captura completa
+    constexpr float maxZone = 0.03f;                // 3% del recorrido total a cada lado del 0
+    const float t = juce::jlimit (0.f, 1.f, (v - slow) / (fast - slow));
+    return maxZone * t * t * (3.f - 2.f * t);
+}
+
 void FineSlider::mouseDown (const juce::MouseEvent& e)
 {
-    if (e.mods.isPopupMenu())
+    ignoreGesture = e.mods.isPopupMenu();
+    if (ignoreGesture)
     {
         if (onContextClick) onContextClick (e);        // clic derecho: menu del host, no uno propio
         return;
@@ -117,20 +125,53 @@ void FineSlider::mouseDown (const juce::MouseEvent& e)
     juce::Slider::mouseDown (e);                       // inicia el gesto de automatizacion
     dragProportion = valueToProportionOfLength (getValue());
     lastPos = e.position;
+    lastTime = e.eventTime;
+    speedEma = 0.f;
+    lastZone = 0.f;
 }
 
 void FineSlider::mouseDrag (const juce::MouseEvent& e)
 {
-    if (e.mods.isPopupMenu()) return;
+    if (ignoreGesture) return;
 
     const auto delta = e.position - lastPos;
     lastPos = e.position;
+    const double dt = juce::jmax (0.004, (e.eventTime - lastTime).inSeconds());
+    lastTime = e.eventTime;
 
-    const float speed = (e.mods.isShiftDown() && fineScale != nullptr) ? *fineScale : 1.f;
+    speedEma = speedEma * 0.6f + 0.4f * (std::hypot (delta.x, delta.y) / (float) dt);
+
+    const bool shift = e.mods.isShiftDown();
+    const float speed = (shift && fineScale != nullptr) ? *fineScale : 1.f;
     dragProportion = juce::jlimit (0.0, 1.0, dragProportion + (double) ((delta.x - delta.y) / kDragPixelsFullRange * speed));
 
-    // dragProportion no se redondea: en parametros con paso (NOTE) el movimiento fino se acumula hasta cruzar el siguiente paso
-    setValue (proportionOfLengthToValue (dragProportion), juce::sendNotificationSync);
+    double shown = dragProportion;       // dragProportion nunca se redondea ni se captura: no hay saltos al salir de la zona
+    lastZone = 0.f;
+    if (snapToCenter && ! shift)
+    {
+        lastZone = zoneForSpeed (speedEma);
+        const double centre = valueToProportionOfLength (0.0);
+        if (std::abs (dragProportion - centre) <= (double) lastZone)
+            shown = centre;
+    }
+
+    setValue (proportionOfLengthToValue (shown), juce::sendNotificationSync);
+}
+
+void FineSlider::mouseUp (const juce::MouseEvent& e)
+{
+    if (ignoreGesture) { ignoreGesture = false; return; }
+
+    // al soltar: si estaba dentro de la zona de captura vigente, termina exactamente en 0
+    if (snapToCenter && ! e.mods.isShiftDown())
+    {
+        const double idle = (juce::Time::getCurrentTime() - lastTime).inSeconds();
+        const float zone = idle > 0.08 ? 0.f : lastZone;           // si el mouse ya estaba quieto, no hay captura
+        if (zone > 0.f && std::abs (dragProportion - valueToProportionOfLength (0.0)) <= (double) zone)
+            setValue (0.0, juce::sendNotificationSync);
+    }
+
+    juce::Slider::mouseUp (e);
 }
 
 //==============================================================================
@@ -148,8 +189,8 @@ void StatusLed::paint (juce::Graphics& g)
         case 0:  c = juce::Colour (0xff3a3f4a); filled = false; break;                       // funcion apagada
         case 1:  c = blinkOn ? juce::Colour (0xffff3b30) : juce::Colour (0xff4a1512);        // falta senal MIDI
                  glow = blinkOn; break;
-        case 2:  c = juce::Colour (0xff8a909c); break;                                       // MIDI ok, sin nota
-        default: c = juce::Colour (0xff34e36b); glow = true; break;                          // nota activa
+        case 2:  c = juce::Colour (0xff8a909c); break;                                       // MIDI ok, en reposo
+        default: c = juce::Colour (0xff34e36b); glow = true; break;                          // activo
     }
 
     if (glow)
@@ -158,16 +199,8 @@ void StatusLed::paint (juce::Graphics& g)
         g.fillEllipse (r.expanded (3.f));
     }
 
-    if (filled)
-    {
-        g.setColour (c);
-        g.fillEllipse (r);
-    }
-    else
-    {
-        g.setColour (c);
-        g.drawEllipse (r, 1.5f);
-    }
+    if (filled) { g.setColour (c); g.fillEllipse (r); }
+    else        { g.setColour (c); g.drawEllipse (r, 1.5f); }
 
     g.setColour (juce::Colours::black.withAlpha (0.5f));
     g.drawEllipse (r, 1.f);
@@ -185,157 +218,81 @@ void TipBubble::paint (juce::Graphics& g)
     g.drawText (text, getLocalBounds(), juce::Justification::centred);
 }
 
-void GearButton::paintButton (juce::Graphics& g, bool highlighted, bool)
-{
-    auto r = getLocalBounds().toFloat().reduced (3.f);
-    const auto col = getToggleState() ? kTeal : (highlighted ? kText : kDim);
-    const auto c = r.getCentre();
-    const float R = juce::jmin (r.getWidth(), r.getHeight()) * 0.5f;
-
-    juce::Path teeth;
-    teeth.addStar (c, 8, R * 0.78f, R, 0.f);
-    g.setColour (col);
-    g.fillPath (teeth);
-    g.fillEllipse (c.x - R * 0.8f, c.y - R * 0.8f, R * 1.6f, R * 1.6f);
-    g.setColour (kBg);
-    g.fillEllipse (c.x - R * 0.32f, c.y - R * 0.32f, R * 0.64f, R * 0.64f);
-}
-
-//==============================================================================
-AdvancedPanel::AdvancedPanel (juce::AudioProcessorValueTreeState& apvts, float initialFinePercent,
-                              std::function<void (float)> onFinePercentChanged)
-    : onFine (std::move (onFinePercentChanged))
-{
-    auto styleLabel = [this] (juce::Label& l, const juce::String& t)
-    {
-        l.setText (t, juce::dontSendNotification);
-        l.setFont (makeFont (12.f, juce::Font::bold));
-        l.setJustificationType (juce::Justification::left);
-        addAndMakeVisible (l);
-    };
-
-    styleLabel (sensLabel, "SHIFT FINE SENSITIVITY  (% of normal knob speed)");
-    styleLabel (qualityLabel, "INTERPOLATION QUALITY");
-
-    // fader de sensibilidad SHIFT: 5% .. 100%, valor siempre visible a la derecha
-    sensSlider.setSliderStyle (juce::Slider::LinearHorizontal);
-    sensSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 22);
-    sensSlider.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; };
-    sensSlider.valueFromTextFunction = [] (const juce::String& t) { return t.getDoubleValue(); };
-    sensSlider.setRange (5.0, 100.0, 1.0);
-    sensSlider.setDoubleClickReturnValue (true, (double) kDefaultFinePercent);
-    sensSlider.setValue ((double) initialFinePercent, juce::dontSendNotification);
-    sensSlider.onValueChange = [this] { if (onFine) onFine ((float) sensSlider.getValue()); };
-    addAndMakeVisible (sensSlider);
-
-    // calidad de interpolacion: parametro real del motor DSP (75% .. 200%)
-    qualitySlider.setSliderStyle (juce::Slider::LinearHorizontal);
-    qualitySlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 22);
-    addAndMakeVisible (qualitySlider);
-    qualityAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "quality", qualitySlider);
-    qualitySlider.setDoubleClickReturnValue (true, 100.0);
-    qualitySlider.onValueChange = [this] { updateQualityInfo(); };
-
-    infoLabel.setFont (makeFont (12.f));
-    infoLabel.setColour (juce::Label::textColourId, kDim);
-    infoLabel.setJustificationType (juce::Justification::topLeft);
-    addAndMakeVisible (infoLabel);
-
-    updateQualityInfo();
-}
-
-void AdvancedPanel::updateQualityInfo()
-{
-    const float q = (float) qualitySlider.getValue();
-    infoLabel.setText ("Algorithm: " + CombDsp::qualityText (q)
-                       + "\nInterpolation CPU: " + CombDsp::qualityCost (q)
-                       + "   |   Added latency: 0 samples"
-                       + "\n75% linear  |  100% Hermite (default)  |  101-200% windowed sinc 6-32 pts",
-                       juce::dontSendNotification);
-}
-
-void AdvancedPanel::paint (juce::Graphics& g)
-{
-    auto r = getLocalBounds().toFloat();
-    g.setColour (juce::Colour (0xff181b21));
-    g.fillRoundedRectangle (r, 10.f);
-    g.setColour (juce::Colour (0xff5a6070));
-    g.drawRoundedRectangle (r.reduced (0.5f), 10.f, 1.5f);
-    g.setColour (kText);
-    g.setFont (makeFont (13.f, juce::Font::bold));
-    g.drawText ("ADVANCED SETTINGS", 14, 8, 240, 18, juce::Justification::left);
-}
-
-void AdvancedPanel::resized()
-{
-    auto in = getLocalBounds().reduced (14);
-    in.removeFromTop (26);
-    sensLabel.setBounds (in.removeFromTop (18));
-    sensSlider.setBounds (in.removeFromTop (26));
-    in.removeFromTop (10);
-    qualityLabel.setBounds (in.removeFromTop (18));
-    qualitySlider.setBounds (in.removeFromTop (26));
-    in.removeFromTop (8);
-    infoLabel.setBounds (in);
-}
-
 //==============================================================================
 CombEditor::CombEditor (CombProcessor& p)
-    : juce::AudioProcessorEditor (&p), proc (p)
+    : juce::AudioProcessorEditor (&p), proc (p), lfoEditor (p)
 {
     setLookAndFeel (&laf);
 
-    // sensibilidad de SHIFT guardada en el estado del plugin (por defecto 25%)
-    const float finePercent = juce::jlimit (5.f, 100.f,
-        (float) (double) proc.apvts.state.getProperty ("fineSens", (double) kDefaultFinePercent));
-    fineScale = finePercent * 0.01f;
-
-    // ---- COMB ----
+    // ---- COMB: NOTE - FEEDBACK - FINE (+ GLIDE con SYNC debajo de NOTE) ----
     setupKnob (noteK,     "note",     "NOTE",     kTeal);
-    setupKnob (fineK,     "fine",     "FINE",     kTeal);
+    setupKnob (feedbackK, "feedback", "FEEDBACK", kTeal, 24);
+    setupKnob (fineK,     "fine",     "FINE",     kTeal, 24);
     setupKnob (glideK,    "glide",    "GLIDE",    kTeal);
-    setupKnob (feedbackK, "feedback", "FEEDBACK", kTeal, true);
-    setupKnob (mixK,      "mix",      "MIX",      kTeal);
-    feedbackK.slider.setDoubleClickReturnValue (true, 0.0);   // doble clic = 0% (sin realimentacion)
+    glideK.tip = [this] { return CombDsp::glideText ((float) glideK.slider.getValue(), glideSyncBtn.getToggleState()); };
 
+    setupToggle (glideSyncBtn, glideSyncAtt, "glidesync", kTeal);
     setupToggle (midiBtn, midiAtt, "midi", kTeal);
 
     // ---- LFO ----
     setupKnob (rateK,   "rate",   "RATE",   kOrange);
-    setupKnob (depthK,  "depth",  "DEPTH",  kOrange);
+    setupKnob (depthK,  "depth",  "DEPTH",  kOrange, 24);
     setupKnob (stereoK, "stereo", "STEREO", kOrange);
+    setupKnob (cyclesK, "cycles", "CYCLES", kOrange);
+    cyclesK.label.setJustificationType (juce::Justification::centredLeft);
 
     // el mismo knob cambia de escala segun SYNC; el tooltip muestra la subdivision o los Hz reales
     rateK.tip = [this] { return CombDsp::rateText ((float) rateK.slider.getValue(), syncBtn.getToggleState()); };
+
+    // DEPTH: porcentaje + equivalente en la unidad elegida (destino NOTE al 100%)
+    depthK.tip = [this]
+    {
+        const double pct = depthK.slider.getValue();
+        const bool hz = hzBtn.getToggleState();
+        const double amount = pct * 0.01 * (hz ? CombDsp::depthNoteHz : CombDsp::depthNoteSemis);
+        const int p = juce::roundToInt (pct);
+        return juce::String (p > 0 ? "+" : "") + juce::String (p) + "%  (" + juce::String (amount, 1) + (hz ? " Hz)" : " st)");
+    };
 
     setupToggle (syncBtn, syncAtt, "sync", kOrange);
     setupToggle (retrigBtn, retrigAtt, "retrig", kOrange);
     setupToggle (gateBtn, gateAtt, "gate", kOrange);
 
-    shapeBox.addItemList ({ "Sine", "Triangle" }, 1);
+    // unidades: dos botones excluyentes sobre un unico parametro; el no elegido queda atenuado
+    semiBtn.setColour (juce::ToggleButton::tickColourId, kOrange);
+    hzBtn.setColour (juce::ToggleButton::tickColourId, kOrange);
+    addAndMakeVisible (semiBtn);
+    addAndMakeVisible (hzBtn);
+    unitAtt = std::make_unique<juce::ParameterAttachment> (*proc.apvts.getParameter ("unit"), [this] (float v)
+    {
+        const bool hz = v > 0.5f;
+        hzBtn.setToggleState (hz, juce::dontSendNotification);
+        semiBtn.setToggleState (! hz, juce::dontSendNotification);
+        repaint();
+    });
+    semiBtn.onClick = [this] { unitAtt->setValueAsCompleteGesture (0.f); unitAtt->sendInitialUpdate(); };
+    hzBtn.onClick   = [this] { unitAtt->setValueAsCompleteGesture (1.f); unitAtt->sendInitialUpdate(); };
+    unitAtt->sendInitialUpdate();
+
+    shapeBox.addItemList ({ "Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Custom" }, 1);
     addAndMakeVisible (shapeBox);
     shapeAtt = std::make_unique<ComboAtt> (proc.apvts, "shape", shapeBox);
 
+    addAndMakeVisible (lfoEditor);
     addAndMakeVisible (retrigLed);
     addAndMakeVisible (gateLed);
 
-    // ---- engranaje + panel avanzado ----
-    addAndMakeVisible (gearBtn);
-    advanced = std::make_unique<AdvancedPanel> (proc.apvts, finePercent, [this] (float pct)
-    {
-        fineScale = pct * 0.01f;
-        proc.apvts.state.setProperty ("fineSens", (double) pct, nullptr);
-    });
-    addChildComponent (*advanced);
-    gearBtn.onClick = [this]
-    {
-        advanced->setVisible (gearBtn.getToggleState());
-        if (gearBtn.getToggleState()) advanced->toFront (true);
-    };
+    // ---- LFO ROUTING: una fuente, tres destinos con cantidad bipolar propia ----
+    setupToggle (modNoteBtn, modNoteAtt, "modnoteon", kOrange);
+    setupToggle (modFbBtn, modFbAtt, "modfbon", kOrange);
+    setupToggle (modFineBtn, modFineAtt, "modfineon", kOrange);
+    setupKnob (mNoteK, "modnoteamt", "AMOUNT", kOrange, 16);
+    setupKnob (mFbK,   "modfbamt",   "AMOUNT", kOrange, 16);
+    setupKnob (mFineK, "modfineamt", "AMOUNT", kOrange, 16);
 
     addChildComponent (tip);
 
-    setSize (840, 364);
+    setSize (1080, 640);
     startTimerHz (30);
 }
 
@@ -346,8 +303,11 @@ CombEditor::~CombEditor()
 }
 
 void CombEditor::setupKnob (Knob& k, const juce::String& id, const juce::String& text,
-                            juce::Colour accent, bool bipolar)
+                            juce::Colour accent, int signSize)
 {
+    const bool bipolar = signSize > 0;
+    k.signSize = signSize;
+
     k.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     k.slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     k.slider.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f,
@@ -355,6 +315,7 @@ void CombEditor::setupKnob (Knob& k, const juce::String& id, const juce::String&
     k.slider.setColour (juce::Slider::rotarySliderFillColourId, accent);
     k.slider.getProperties().set ("bipolar", bipolar);
     k.slider.fineScale = &fineScale;
+    k.slider.snapToCenter = bipolar;
     addAndMakeVisible (k.slider);
 
     k.label.setText (text, juce::dontSendNotification);
@@ -365,8 +326,16 @@ void CombEditor::setupKnob (Knob& k, const juce::String& id, const juce::String&
     // SliderAttachment: valor + gestos de inicio/fin de cambio hacia el host (automatizacion)
     k.att = std::make_unique<SliderAtt> (proc.apvts, id, k.slider);
 
-    if (auto* prm = proc.apvts.getParameter (id))
+    if (bipolar)
+    {
+        k.slider.setDoubleClickReturnValue (true, 0.0);     // doble clic = 0
+        Knob* kp = &k;
+        k.slider.onValueChange = [this, kp] { repaint (kp->slider.getBounds().expanded (2)); };   // simbolos - / +
+    }
+    else if (auto* prm = proc.apvts.getParameter (id))
+    {
         k.slider.setDoubleClickReturnValue (true, prm->convertFrom0to1 (prm->getDefaultValue()));
+    }
 
     k.slider.onContextClick = [this, id] (const juce::MouseEvent& e) { showHostMenu (id, e); };
 
@@ -394,6 +363,7 @@ void CombEditor::showHostMenu (const juce::String& id, const juce::MouseEvent& e
 
 void CombEditor::timerCallback()
 {
+    // tooltip: centrado debajo del knob, fijo (no sigue al cursor); solo mientras se interactua con el control
     Knob* hot = nullptr;
     for (auto* k : knobs)
         if (k->slider.isMouseOverOrDragging()) { hot = k; break; }
@@ -401,9 +371,9 @@ void CombEditor::timerCallback()
     if (hot != nullptr)
     {
         tip.setText (hot->tip());
-        const auto m = getMouseXYRelative();
-        const int x = juce::jlimit (0, juce::jmax (0, getWidth() - tip.getWidth()), m.x - tip.getWidth() / 2);
-        const int y = juce::jmin (getHeight() - tip.getHeight(), m.y + 24);   // debajo del cursor
+        const auto b = hot->slider.getBounds();
+        const int x = juce::jlimit (0, juce::jmax (0, getWidth() - tip.getWidth()), b.getCentreX() - tip.getWidth() / 2);
+        const int y = juce::jmin (getHeight() - tip.getHeight(), juce::jmax (b.getBottom(), hot->label.getBottom()) + 2);
         tip.setTopLeftPosition (x, y);
         tip.setVisible (true);
         tip.toFront (false);
@@ -417,16 +387,35 @@ void CombEditor::timerCallback()
     gateLed.setState (proc.gateLedState.load());
 }
 
+void CombEditor::drawSigns (juce::Graphics& g, const Knob& k, juce::Colour accent) const
+{
+    const auto b = k.slider.getBounds();
+    const float s = (float) k.signSize;
+    const double v = k.slider.getValue();
+
+    auto drawSign = [&g, s] (juce::Rectangle<float> r, bool plus, bool active, juce::Colour col)
+    {
+        g.setColour (active ? col : juce::Colour (0xff4a505c));
+        const float t = s * 0.16f, len = s * 0.8f;
+        g.fillRoundedRectangle (r.getCentreX() - len * 0.5f, r.getCentreY() - t * 0.5f, len, t, t * 0.5f);
+        if (plus)
+            g.fillRoundedRectangle (r.getCentreX() - t * 0.5f, r.getCentreY() - len * 0.5f, t, len, t * 0.5f);
+    };
+
+    drawSign ({ (float) b.getX(), (float) b.getY(), s, s }, false, v < -0.0001, accent);
+    drawSign ({ (float) b.getRight() - s, (float) b.getY(), s, s }, true, v > 0.0001, accent);
+}
+
 void CombEditor::paint (juce::Graphics& g)
 {
     g.fillAll (kBg);
 
     g.setColour (kText);
     g.setFont (makeFont (22.f, juce::Font::bold));
-    g.drawText ("COMBSYNCED", 56, 12, 300, 30, juce::Justification::left);
+    g.drawText ("COMBSYNCED", 20, 12, 300, 30, juce::Justification::left);
     g.setColour (kDim);
     g.setFont (makeFont (12.f));
-    g.drawText ("tuned comb filter / ultra-short delay", 226, 18, 320, 20, juce::Justification::left);
+    g.drawText ("tuned comb filter / ultra-short delay", 190, 18, 320, 20, juce::Justification::left);
 
     auto drawPanel = [&g] (juce::Rectangle<int> r, juce::Colour fill, juce::Colour accent, const juce::String& title)
     {
@@ -436,65 +425,110 @@ void CombEditor::paint (juce::Graphics& g)
         g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 10.f, 1.5f);
         g.setColour (accent);
         g.setFont (makeFont (13.f, juce::Font::bold));
-        g.drawText (title, r.getX() + 14, r.getY() + 8, 200, 18, juce::Justification::left);
+        g.drawText (title, r.getX() + 14, r.getY() + 8, 240, 18, juce::Justification::left);
     };
 
     drawPanel (combPanel, kPanelComb, kTeal, "COMB");
     drawPanel (lfoPanel, kPanelLfo, kOrange, "LFO");
+    drawPanel (routePanel, kPanelLfo, kOrange, "LFO MODULATION ROUTING");
+
+    for (auto* k : knobs)
+        if (k->signSize > 0)
+            drawSigns (g, *k, k->slider.findColour (juce::Slider::rotarySliderFillColourId));
 }
 
 void CombEditor::resized()
 {
-    gearBtn.setBounds (16, 12, 30, 30);
-
     auto area = getLocalBounds().reduced (16);
-    area.removeFromTop (52);                    // cabecera
-    combPanel = area.removeFromLeft (500);
-    area.removeFromLeft (16);                   // espacio entre secciones
+    area.removeFromTop (36);                    // cabecera
+    auto left = area.removeFromLeft (480);
+    area.removeFromLeft (16);                   // separacion COMB / LFO
     lfoPanel = area;
+    combPanel = left.removeFromTop (350);
+    left.removeFromTop (12);
+    routePanel = left;
 
-    advanced->setBounds (16, 48, 470, 190);
-
-    auto layoutRow = [] (juce::Rectangle<int> row, std::initializer_list<Knob*> ks)
+    // knob (cuadrado, pegado abajo) con su etiqueta debajo
+    auto placeKnob = [] (Knob& k, juce::Rectangle<int> slot, int size)
     {
-        const int w = row.getWidth() / (int) ks.size();
-        for (auto* k : ks)
-        {
-            auto slot = row.removeFromLeft (w);
-            k->label.setBounds (slot.removeFromBottom (20));
-            k->slider.setBounds (slot.reduced (4));
-        }
+        k.label.setBounds (slot.removeFromBottom (20));
+        k.slider.setBounds (slot.removeFromBottom (size).withSizeKeepingCentre (size, size));
     };
 
-    // COMB
+    // ---------- COMB ----------
     {
         auto in = combPanel.reduced (14);
         in.removeFromTop (26);
-        layoutRow (in.removeFromTop (150), { &noteK, &fineK, &glideK, &feedbackK, &mixK });
+
+        auto mainRow = in.removeFromTop (196);                     // jerarquia: los tres knobs principales, grandes
+        placeKnob (noteK,     mainRow.removeFromLeft (150), 150);
+        placeKnob (feedbackK, mainRow.removeFromLeft (150), 150);
+        placeKnob (fineK,     mainRow.removeFromLeft (150), 150);
+
         in.removeFromTop (10);
-        midiBtn.setBounds (in.removeFromTop (30).removeFromLeft (120));
+        auto glideRow = in.removeFromTop (90);
+        auto gslot = glideRow.removeFromLeft (150);                // GLIDE queda debajo de NOTE
+        placeKnob (glideK, gslot.removeFromLeft (76), 70);
+        glideSyncBtn.setBounds (gslot.withSizeKeepingCentre (66, 28));
+        midiBtn.setBounds (glideRow.withTrimmedLeft (50).removeFromLeft (130).withSizeKeepingCentre (130, 30));
     }
 
-    // LFO
+    // ---------- ROUTING ----------
+    {
+        auto in = routePanel.reduced (14);
+        in.removeFromTop (26);
+
+        auto column = [&] (juce::ToggleButton& t, Knob& k, juce::Rectangle<int> slot)
+        {
+            t.setBounds (slot.removeFromTop (28).withSizeKeepingCentre (110, 26));
+            slot.removeFromTop (6);
+            placeKnob (k, slot, 90);
+        };
+        column (modNoteBtn, mNoteK, in.removeFromLeft (150));
+        column (modFbBtn,   mFbK,   in.removeFromLeft (150));
+        column (modFineBtn, mFineK, in.removeFromLeft (150));
+    }
+
+    // ---------- LFO ----------
     {
         auto in = lfoPanel.reduced (14);
         in.removeFromTop (26);
-        layoutRow (in.removeFromTop (150), { &rateK, &depthK, &stereoK });
-        in.removeFromTop (10);
 
-        auto row2 = in.removeFromTop (30);
-        syncBtn.setBounds (row2.removeFromLeft (80));
-        row2.removeFromLeft (8);
-        shapeBox.setBounds (row2.removeFromLeft (90));
+        lfoEditor.setBounds (in.removeFromTop (290));
+        in.removeFromTop (8);
 
-        in.removeFromTop (6);
-        auto row3 = in.removeFromTop (30);
-        retrigBtn.setBounds (row3.removeFromLeft (70));
-        row3.removeFromLeft (4);
-        retrigLed.setBounds (row3.removeFromLeft (24));
-        row3.removeFromLeft (16);
-        gateBtn.setBounds (row3.removeFromLeft (60));
-        row3.removeFromLeft (4);
-        gateLed.setBounds (row3.removeFromLeft (24));
+        auto row2 = in.removeFromTop (44);
+        shapeBox.setBounds (row2.removeFromLeft (110).withSizeKeepingCentre (110, 28));
+        row2.removeFromLeft (14);
+        cyclesK.slider.setBounds (row2.removeFromLeft (44));
+        row2.removeFromLeft (6);
+        cyclesK.label.setBounds (row2.removeFromLeft (80));
+        in.removeFromTop (8);
+
+        auto row3 = in.removeFromTop (166);
+        placeKnob (rateK, row3.removeFromLeft (130), 120);
+
+        auto depthSlot = row3.removeFromLeft (140);
+        auto unitRow = depthSlot.removeFromTop (22);               // SEMITONES | HZ arriba del control de desplazamiento
+        semiBtn.setBounds (unitRow.removeFromLeft (76).withSizeKeepingCentre (74, 20));
+        unitRow.removeFromLeft (4);
+        hzBtn.setBounds (unitRow.removeFromLeft (40).withSizeKeepingCentre (40, 20));
+        placeKnob (depthK, depthSlot, 120);
+
+        placeKnob (stereoK, row3.removeFromLeft (90), 80);
+
+        auto btns = row3;
+        btns.removeFromTop (22);
+        syncBtn.setBounds (btns.removeFromTop (30).removeFromLeft (80));
+        btns.removeFromTop (8);
+        auto r2 = btns.removeFromTop (30);
+        retrigBtn.setBounds (r2.removeFromLeft (80));
+        r2.removeFromLeft (4);
+        retrigLed.setBounds (r2.removeFromLeft (24));
+        btns.removeFromTop (8);
+        auto r3 = btns.removeFromTop (30);
+        gateBtn.setBounds (r3.removeFromLeft (80));
+        r3.removeFromLeft (4);
+        gateLed.setBounds (r3.removeFromLeft (24));
     }
 }
