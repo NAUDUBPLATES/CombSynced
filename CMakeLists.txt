@@ -1,8 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
-project(CombSynced VERSION 0.1.0)
+project(CombSynced VERSION 0.2.0)
 
-# Clonar JUCE dentro de esta carpeta:
-#   git clone --depth 1 https://github.com/juce-framework/JUCE.git
+# JUCE lo descarga el workflow de GitHub (o: git clone --depth 1 https://github.com/juce-framework/JUCE.git)
 add_subdirectory(JUCE)
 
 juce_add_plugin(CombSynced
@@ -17,7 +16,9 @@ juce_add_plugin(CombSynced
 
 target_sources(CombSynced PRIVATE
     Source/PluginProcessor.cpp
-    Source/PluginProcessor.h)
+    Source/PluginProcessor.h
+    Source/PluginEditor.cpp
+    Source/PluginEditor.h)
 
 target_compile_definitions(CombSynced PUBLIC
     JUCE_WEB_BROWSER=0
