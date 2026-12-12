@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(CombSynced VERSION 0.4.0)
+project(CombSynced VERSION 0.5.0)
 
 # JUCE lo descarga el workflow de GitHub (o: git clone --depth 1 https://github.com/juce-framework/JUCE.git)
 add_subdirectory(JUCE)
@@ -21,7 +21,11 @@ target_sources(CombSynced PRIVATE
     Source/PluginEditor.h
     Source/LfoEditor.cpp
     Source/LfoEditor.h
-    Source/LfoCurve.h)
+    Source/Widgets.cpp
+    Source/Widgets.h
+    Source/LfoCurve.h
+    Source/SeqModel.h
+    Source/Ior.h)
 
 target_compile_definitions(CombSynced PUBLIC
     JUCE_WEB_BROWSER=0
